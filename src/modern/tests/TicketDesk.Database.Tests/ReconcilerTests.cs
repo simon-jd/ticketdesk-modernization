@@ -78,9 +78,43 @@ public sealed class ReconcilerTests
             new ColumnInfo("B", "datetimeoffset", 10, 34, 7, false, false, false),
             new ColumnInfo("C", "float", 8, 53, 0, true, false, false),
         ]);
-        Assert.Contains("ISNULL(CONCAT(DATALENGTH(CONVERT(nvarchar(max), [A])), N':', CONVERT(nvarchar(max), [A])), N'~')", sql);
-        Assert.Contains("CONVERT(nvarchar(max), [B], 121)", sql);
-        Assert.Contains("CONVERT(nvarchar(max), [C], 3)", sql);
+        Assert.Contains("ISNULL(CONCAT(DATALENGTH(CONVERT(nvarchar(10), [A])), N':', CONVERT(nvarchar(10), [A])), N'~')", sql);
+        Assert.Contains("CONVERT(nvarchar(64), [B], 121)", sql);
+        Assert.Contains("CONVERT(nvarchar(64), [C], 3)", sql);
         Assert.StartsWith("HASHBYTES('SHA2_256', CONCAT(", sql);
+    }
+
+    [Fact]
+    public async Task Column_bounds_preserve_every_byte_of_long_and_nullable_rows()
+    {
+        await using var db = await TempDatabase.CreateAsync<LegacyOnlyDatabase>();
+        await using var conn = new Microsoft.Data.SqlClient.SqlConnection(db.ConnectionString!);
+        await conn.OpenAsync(Ct);
+        ColumnInfo[] columns = [
+            new("a", "nvarchar", 7800, 0, 0, true, false, false),
+            new("b", "nvarchar", 7800, 0, 0, true, false, false),
+            new("c", "decimal", 17, 38, 2, true, false, false),
+            new("d", "datetimeoffset", 10, 34, 7, true, false, false),
+            new("e", "bigint", 8, 19, 0, true, false, false),
+            new("f", "float", 8, 53, 0, true, false, false),
+            new("g", "nvarchar", 8000, 0, 0, true, false, false),
+        ];
+        var fast = Reconciler.RowHashExpression(columns);
+        var original = Reconciler.RowHashExpression(columns, bounded: false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            DECLARE @t TABLE(a nvarchar(3900), b nvarchar(3900), c decimal(38,2), d datetimeoffset(7),
+                             e bigint, f float, g nvarchar(4000));
+            INSERT @t VALUES (NULL,NULL,NULL,NULL,NULL,NULL,NULL), (N'',N'',0,NULL,0,0,N''),
+              (N'|: ~   ', N'甲🌐', -999999999999999999999999999999999999.99, '2024-01-01T09:12:37.1234567+13:00',
+               -9223372036854775808, -1.23456789012345e+308, REPLICATE(N'Z',4000)),
+              (REPLICATE(N'水',3900), REPLICATE(N'界',3899)+N'A', NULL,NULL,NULL,NULL,N''),
+              (REPLICATE(N'水',3900), REPLICATE(N'界',3899)+N'B', NULL,NULL,NULL,NULL,N'');
+            SELECT COUNT(DISTINCT {fast}),SUM(IIF({fast}={original},1,0)) FROM @t
+            """;
+        await using var reader = await cmd.ExecuteReaderAsync(Ct);
+        Assert.True(await reader.ReadAsync(Ct));
+        Assert.Equal(5, reader.GetInt32(0));
+        Assert.Equal(5, reader.GetInt32(1));
     }
 }

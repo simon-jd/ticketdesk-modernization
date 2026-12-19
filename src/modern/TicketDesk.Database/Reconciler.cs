@@ -76,46 +76,57 @@ public sealed class Reconciler(string sourceConnection, string targetConnection,
         // hash the columns both sides have with the same name, in source column order
         var common = s.Where(c => !c.IsRowVersion && t.Any(x => x.Name.Equals(c.Name, StringComparison.OrdinalIgnoreCase) && !x.IsRowVersion)).ToList();
         var excluded = s.Concat(t).Where(c => c.IsRowVersion).Select(c => c.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var src = HashAsync(sourceConnection, table, common, ct);
-        var dst = HashAsync(targetConnection, table, common, ct);
+        var src = HashAsync(sourceConnection, table, common, ct, bounded: problems.Count == 0);
+        var dst = HashAsync(targetConnection, table, common, ct, bounded: problems.Count == 0);
         var (sr, tr) = (await src, await dst);
         if (sr.Rows != tr.Rows) problems.Add($"row count {sr.Rows:N0} in source, {tr.Rows:N0} in target");
         else if (sr.Hash != tr.Hash) problems.Add("content hash differs");
         return new TableReconciliation(table, sr, tr, common.Select(c => c.Name).ToList(), excluded, problems);
     }
 
-    internal static string RowHashExpression(IReadOnlyList<ColumnInfo> columns)
+    // Keep complete rows unbounded. Only per-column conversions with a proven
+    // maximum can avoid SQL Server's large-value path. Leave room for the
+    // decimal byte-count prefix and delimiter inside the inner CONCAT.
+    private static string TextSize(ColumnInfo c) => c.Type switch
+    {
+        "nvarchar" when c.MaxLength is > 0 and <= 7800 => (c.MaxLength / 2).ToString(System.Globalization.CultureInfo.InvariantCulture),
+        "bit" or "tinyint" or "smallint" or "int" or "bigint" or "decimal" or "numeric"
+            or "float" or "real" or "money" or "smallmoney" or "uniqueidentifier"
+            or "datetime" or "smalldatetime" or "datetime2" or "date" or "time" or "datetimeoffset" => "64",
+        _ => "max",
+    };
+
+    internal static string RowHashExpression(IReadOnlyList<ColumnInfo> columns, bool bounded = true)
     {
         if (columns.Count == 0) return "0x";
         var parts = columns.Select(c =>
         {
             var col = $"[{c.Name.Replace("]", "]]")}]";
+            var size = bounded ? TextSize(c) : "max";
             var text = c.Type switch
             {
                 "binary" or "varbinary" or "image" => $"CONVERT(nvarchar(max), CONVERT(varbinary(max), {col}), 1)",
-                "float" or "real" => $"CONVERT(nvarchar(max), {col}, 3)",
-                "money" or "smallmoney" => $"CONVERT(nvarchar(max), {col}, 2)",
-                "datetime" or "smalldatetime" or "datetime2" or "date" or "time" => $"CONVERT(nvarchar(max), {col}, 121)",
-                // style 121 keeps the offset, so +00:00 and -08:00 for the same instant are different values
-                "datetimeoffset" => $"CONVERT(nvarchar(max), {col}, 121)",
+                "float" or "real" => $"CONVERT(nvarchar({size}), {col}, 3)",
+                "money" or "smallmoney" => $"CONVERT(nvarchar({size}), {col}, 2)",
+                // Style 121 retains the offset, including for equal instants.
+                "datetime" or "smalldatetime" or "datetime2" or "date" or "time" or "datetimeoffset" => $"CONVERT(nvarchar({size}), {col}, 121)",
                 "text" or "ntext" => $"CAST({col} AS nvarchar(max))",
-                "xml" or "sql_variant" or "hierarchyid" or "geography" or "geometry" => $"CONVERT(nvarchar(max), {col})",
-                _ => $"CONVERT(nvarchar(max), {col})",
+                _ => $"CONVERT(nvarchar({size}), {col})",
             };
-            // length prefix makes the encoding unambiguous; NULL is a distinct token
+            // CONCAT yields ':' for a NULL and '0:' for an empty string.
             return $"ISNULL(CONCAT(DATALENGTH({text}), N':', {text}), N'~')";
         });
-        return $"HASHBYTES('SHA2_256', CONCAT({string.Join(", N'|', ", parts)}, N''))";
+        return $"HASHBYTES('SHA2_256', CONCAT(CAST(N'' AS nvarchar(max)), {string.Join(", N'|', ", parts)}))";
     }
 
-    private static async Task<TableSide> HashAsync(string conn, string table, IReadOnlyList<ColumnInfo> columns, CancellationToken ct)
+    private static async Task<TableSide> HashAsync(string conn, string table, IReadOnlyList<ColumnInfo> columns, CancellationToken ct, bool bounded = true)
     {
         var sw = Stopwatch.StartNew();
         await using var c = new SqlConnection(conn);
         await c.OpenAsync(ct);
         var order = await KeyColumnsAsync(c, table, ct);
         if (order.Count == 0) order = columns.Select(x => $"[{x.Name.Replace("]", "]]")}]").ToList();
-        var sql = $"SELECT {RowHashExpression(columns)} FROM {QuoteTable(table)} ORDER BY {string.Join(", ", order)}";
+        var sql = $"SELECT {RowHashExpression(columns, bounded)} FROM {QuoteTable(table)} ORDER BY {string.Join(", ", order)}";
         await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 0 };
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         long rows = 0;

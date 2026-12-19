@@ -1,5 +1,7 @@
 # TicketDesk, modernized
 
+[Reconciliation performance report](PERF_REPORT.md) measures a complete source and restored-copy comparison with the migration CLI. It includes SQL CPU, end-to-end time and checks for byte-equivalent row signatures.
+
 A modernization of [NullDesk/ticketdesk](https://github.com/NullDesk/ticketdesk) (TicketDesk 2.5, the issue tracker for IT
 help desks by Stephen Redd and contributors) from .NET Framework to .NET 10. Upstream: <https://github.com/NullDesk/ticketdesk>.
 TicketDesk is distributed under the Microsoft Public License ([`LICENSE.txt`](LICENSE.txt)), and so is this repository: the

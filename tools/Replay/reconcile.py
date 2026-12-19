@@ -12,7 +12,8 @@ import subprocess as sp
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-IMAGE = "mcr.microsoft.com/mssql/server:2022-latest"
+IMAGE = "mcr.microsoft.com/mssql/server@sha256:fc010e5c955453eabc4a24d2f304103e26176fe89796b564f039c45e77a8ebc1"
+FTS_IMAGE = "ticketdesk/td-sql:2022-fts-16.0.4262.2"
 SEED = Path("tools/Seed/TicketDesk.Seed.Cli")
 DB = Path("src/modern/TicketDesk.Database")
 TEST = Path("src/modern/tests/TicketDesk.Database.Tests")
@@ -36,11 +37,11 @@ def compile_tree(out, rev):
 
 
 @contextlib.contextmanager
-def database(cpus):
+def database(cpus, image=IMAGE):
     password = "S!q2" + secrets.token_hex(24)
     cid = output("docker", "run", "--rm", "-d", "--label", "suite=ticketdesk-reconcile",
                  "-p", "127.0.0.1::1433", "--cpuset-cpus", cpus, "-e", "ACCEPT_EULA=Y",
-                 "-e", "MSSQL_PID=Developer", "-e", "MSSQL_SA_PASSWORD", IMAGE,
+                 "-e", "MSSQL_PID=Developer", "-e", "MSSQL_SA_PASSWORD", image,
                  env={**os.environ, "MSSQL_SA_PASSWORD": password})
     try:
         def sql(stmt):
@@ -112,10 +113,15 @@ def run(out, label, tree, sql, env, expected):
             del row[side]["Seconds"]
     if expected and expected != report["Tables"]:
         raise ValueError("reconciled hashes, counts or coverage changed")
-    print(json.dumps(dict(rev=tree.name, label=label, cli_ms=elapsed*1000,
+    metrics = dict(rev=tree.name, label=label, cli_ms=elapsed*1000,
                           client_cpu_ms=delta*1000, reconcile_ms=report["Seconds"]*1000,
                           sql_us=profile[0], hash_cpu_us=profile[1], hash_elapsed_us=profile[2],
-                          reads=profile[3], hash_calls=profile[4])), flush=True)
+                          reads=profile[3], hash_calls=profile[4])
+    if metrics["hash_calls"] != 2*len(report["Tables"]) or min(profile)<0:
+        raise RuntimeError("incomplete SQL plan statistics")
+    print(json.dumps(metrics), flush=True)
+    with (out/"observations.jsonl").open("a") as f:
+        print(json.dumps(metrics), file=f)
     return report["Tables"]
 
 
@@ -149,7 +155,8 @@ def main():
             mismatches = [t["Table"] for t in json.loads(report.read_text())["Tables"] if not t["Match"]]
             if not r.returncode or mismatches != ["dbo.Tickets"]:
                 raise RuntimeError(("missed or misattributed corruption", mismatches))
-        if a.tests:
+    if a.tests:
+        with database(a.cpus, FTS_IMAGE) as (_, env, _):
             sp.run(["dotnet","test","--project",TEST,"-c","Release"], env=env, cwd=arms[-1], check=True)
 
 

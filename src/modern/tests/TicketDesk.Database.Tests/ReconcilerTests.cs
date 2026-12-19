@@ -107,7 +107,7 @@ public sealed class ReconcilerTests
                              e bigint, f float, g nvarchar(4000));
             INSERT @t VALUES (NULL,NULL,NULL,NULL,NULL,NULL,NULL), (N'',N'',0,NULL,0,0,N''),
               (N'|: ~   ', N'甲🌐', -999999999999999999999999999999999999.99, '2024-01-01T09:12:37.1234567+13:00',
-               -9223372036854775808, -1.23456789012345e+308, REPLICATE(N'Z',4000)),
+               -9223372036854775808, 1.23456789012345e+308, REPLICATE(N'Z',4000)),
               (REPLICATE(N'水',3900), REPLICATE(N'界',3899)+N'A', NULL,NULL,NULL,NULL,N''),
               (REPLICATE(N'水',3900), REPLICATE(N'界',3899)+N'B', NULL,NULL,NULL,NULL,N'');
             SELECT COUNT(DISTINCT {fast}),SUM(IIF({fast}={original},1,0)) FROM @t
@@ -116,5 +116,23 @@ public sealed class ReconcilerTests
         Assert.True(await reader.ReadAsync(Ct));
         Assert.Equal(5, reader.GetInt32(0));
         Assert.Equal(5, reader.GetInt32(1));
+    }
+
+    [Fact]
+    public async Task Negative_style_3_floats_keep_sign_and_full_precision()
+    {
+        // SQL Server 2022 CU25 raises error 8115 for style 3 on negative
+        // floats converted directly to nvarchar(max). Use the canonical
+        // decimal text as the independent reference for this case.
+        await using var db = await TempDatabase.CreateAsync<LegacyOnlyDatabase>();
+        await using var conn = new Microsoft.Data.SqlClient.SqlConnection(db.ConnectionString!);
+        await conn.OpenAsync(Ct);
+        await using var cmd = conn.CreateCommand();
+        var expression = Reconciler.RowHashExpression([new ColumnInfo("f", "float", 8, 53, 0, false, false, false)]);
+        cmd.CommandText = $"""
+            SELECT IIF({expression} = HASHBYTES('SHA2_256', N'48:-1.2345678901234500e+308'), 1, 0)
+            FROM (VALUES(CAST(-1.23456789012345e+308 AS float))) AS sample(f)
+            """;
+        Assert.Equal(1, await cmd.ExecuteScalarAsync(Ct));
     }
 }

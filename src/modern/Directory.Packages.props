@@ -9,8 +9,9 @@
     <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="10.0.14" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.14" />
     <!-- td-db create-admin: ASP.NET Core Identity's PasswordHasher (the app's hasher) without the ASP.NET Core shared framework,
-         so the td-db image stays on the plain .NET runtime; same version as the framework the web host runs on -->
-    <PackageVersion Include="Microsoft.Extensions.Identity.Core" Version="10.0.14" />
+         so the td-db image stays on the plain .NET runtime; pinned independently of the framework runtime -->
+    <PackageVersion Include="Microsoft.Extensions.Identity.Core" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <!-- shared sign-in: the Data Protection key ring in the shared database (dbo.DataProtectionKeys), read by the legacy app too -->
     <PackageVersion Include="Microsoft.AspNetCore.DataProtection.EntityFrameworkCore" Version="10.0.14" />
     <!-- the shared attachment store (Azure Blob; Azurite in the lab), same container and blob names as the legacy app -->

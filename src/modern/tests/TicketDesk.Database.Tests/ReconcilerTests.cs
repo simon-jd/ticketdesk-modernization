@@ -85,6 +85,17 @@ public sealed class ReconcilerTests
     }
 
     [Fact]
+    public void Whole_row_bound_includes_length_prefixes_and_separators()
+    {
+        var wide = new ColumnInfo("a", "nvarchar", 7800, 0, 0, false, false, false);
+        var tail = new ColumnInfo("b", "nvarchar", 152, 0, 0, true, false, false);
+        Assert.DoesNotContain("nvarchar(max)", Reconciler.RowHashExpression([wide, tail]));
+        Assert.Contains("nvarchar(max)", Reconciler.RowHashExpression([wide, tail with { MaxLength = 154 }]));
+        Assert.Contains("nvarchar(max)", Reconciler.RowHashExpression([wide, tail with { MaxLength = -1 }]));
+        Assert.Contains("nvarchar(max)", Reconciler.RowHashExpression([wide, tail], bounded: false));
+    }
+
+    [Fact]
     public async Task Column_bounds_preserve_every_byte_of_long_and_nullable_rows()
     {
         await using var db = await TempDatabase.CreateAsync<LegacyOnlyDatabase>();

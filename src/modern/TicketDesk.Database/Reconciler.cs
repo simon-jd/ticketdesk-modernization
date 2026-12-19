@@ -84,25 +84,30 @@ public sealed class Reconciler(string sourceConnection, string targetConnection,
         return new TableReconciliation(table, sr, tr, common.Select(c => c.Name).ToList(), excluded, problems);
     }
 
-    // Keep complete rows unbounded. Only per-column conversions with a proven
+    // Only conversions with a proven
     // maximum can avoid SQL Server's large-value path. Leave room for the
     // decimal byte-count prefix and delimiter inside the inner CONCAT.
-    private static string TextSize(ColumnInfo c) => c.Type switch
+    private static int? TextCapacity(ColumnInfo c) => c.Type switch
     {
-        "nvarchar" when c.MaxLength is > 0 and <= 7800 => (c.MaxLength / 2).ToString(System.Globalization.CultureInfo.InvariantCulture),
+        "nvarchar" when c.MaxLength is > 0 and <= 7800 => c.MaxLength / 2,
         "bit" or "tinyint" or "smallint" or "int" or "bigint" or "decimal" or "numeric"
             or "float" or "real" or "money" or "smallmoney" or "uniqueidentifier"
-            or "datetime" or "smalldatetime" or "datetime2" or "date" or "time" or "datetimeoffset" => "64",
-        _ => "max",
+            or "datetime" or "smalldatetime" or "datetime2" or "date" or "time" or "datetimeoffset" => 64,
+        _ => null,
     };
 
     internal static string RowHashExpression(IReadOnlyList<ColumnInfo> columns, bool bounded = true)
     {
         if (columns.Count == 0) return "0x";
+        // Count UTF-16 code units, including up to ten decimal length
+        // digits, a colon and a separator. An unbounded column or an
+        // oversized combined payload forces the outer CONCAT onto MAX.
+        var capacity = bounded ? columns.Sum(c => (TextCapacity(c) ?? 4000) + 12) : 4001;
+        var prefix = capacity <= 4000 ? "N''" : "CAST(N'' AS nvarchar(max))";
         var parts = columns.Select(c =>
         {
             var col = $"[{c.Name.Replace("]", "]]")}]";
-            var size = bounded ? TextSize(c) : "max";
+            var size = bounded && TextCapacity(c) is int n ? n.ToString(System.Globalization.CultureInfo.InvariantCulture) : "max";
             var text = c.Type switch
             {
                 "binary" or "varbinary" or "image" => $"CONVERT(nvarchar(max), CONVERT(varbinary(max), {col}), 1)",
@@ -116,7 +121,7 @@ public sealed class Reconciler(string sourceConnection, string targetConnection,
             // CONCAT yields ':' for a NULL and '0:' for an empty string.
             return $"ISNULL(CONCAT(DATALENGTH({text}), N':', {text}), N'~')";
         });
-        return $"HASHBYTES('SHA2_256', CONCAT(CAST(N'' AS nvarchar(max)), {string.Join(", N'|', ", parts)}))";
+        return $"HASHBYTES('SHA2_256', CONCAT({prefix}, {string.Join(", N'|', ", parts)}))";
     }
 
     private static async Task<TableSide> HashAsync(string conn, string table, IReadOnlyList<ColumnInfo> columns, CancellationToken ct, bool bounded = true)
